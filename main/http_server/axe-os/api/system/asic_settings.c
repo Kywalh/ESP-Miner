@@ -14,6 +14,7 @@ static GlobalState *GLOBAL_STATE = NULL;
 // Function declarations from http_server.c
 extern esp_err_t is_network_allowed(httpd_req_t *req);
 extern esp_err_t set_cors_headers(httpd_req_t *req);
+extern esp_err_t require_auth(httpd_req_t *req);
 
 // Initialize the ASIC API with the global state
 void asic_api_init(GlobalState *global_state) {
@@ -23,6 +24,10 @@ void asic_api_init(GlobalState *global_state) {
 /* Handler for system asic endpoint */
 esp_err_t GET_system_asic(httpd_req_t *req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }

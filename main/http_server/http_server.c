@@ -42,8 +42,8 @@
 #include "statistics_task.h"
 #include "theme_api.h"  // Add theme API include
 #include "axe-os/api/system/asic_settings.h"
-#include "auth.h"
 #include "display.h"
+#include "axe-os/api/auth/auth.h"
 #include "http_server.h"
 #include "system.h"
 #include "websocket.h"
@@ -75,6 +75,7 @@ static int system_info_prebuffer_len = 256;
 static int system_statistics_prebuffer_len = 256;
 static int system_wifi_scan_prebuffer_len = 256;
 static int api_common_prebuffer_len = 256;
+
 
 typedef enum
 {
@@ -125,6 +126,8 @@ DataSource strToDataSource(const char * sourceStr)
 static GlobalState * GLOBAL_STATE;
 static httpd_handle_t server = NULL;
 
+esp_err_t require_auth(httpd_req_t *req);
+
 esp_err_t HTTP_send_json(httpd_req_t * req, const cJSON * item, int * prebuffer_len)
 {
     const char * response = cJSON_PrintBuffered(item, *prebuffer_len, true);
@@ -150,6 +153,10 @@ cJSON* cJSON_CreateFloat(float number) {
 /* Handler for WiFi scan endpoint */
 static esp_err_t GET_wifi_scan(httpd_req_t *req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     httpd_resp_set_type(req, "application/json");
     
     // Give some time for the connected flag to take effect
@@ -357,6 +364,263 @@ esp_err_t set_cors_headers(httpd_req_t * req)
 
     return ESP_OK;
 }
+
+static bool get_cookie_value(httpd_req_t *req, const char *cookie_name, char *buffer, size_t buffer_len)
+{
+    if (buffer == NULL || buffer_len == 0) {
+        return false;
+    }
+
+    size_t header_len = httpd_req_get_hdr_value_len(req, "Cookie");
+    if (header_len == 0) {
+        return false;
+    }
+
+    char cookie_header[256];
+    if (header_len >= sizeof(cookie_header)) {
+        return false;
+    }
+
+    if (httpd_req_get_hdr_value_str(req, "Cookie", cookie_header, sizeof(cookie_header)) != ESP_OK) {
+        return false;
+    }
+
+    const char *cursor = cookie_header;
+    size_t cookie_name_len = strlen(cookie_name);
+
+    while (*cursor != '\0') {
+        while (*cursor == ' ' || *cursor == ';') {
+            cursor++;
+        }
+
+        if (strncmp(cursor, cookie_name, cookie_name_len) == 0 && cursor[cookie_name_len] == '=') {
+            cursor += cookie_name_len + 1;
+            size_t value_len = 0;
+            while (cursor[value_len] != '\0' && cursor[value_len] != ';') {
+                value_len++;
+            }
+
+            if (value_len >= buffer_len) {
+                return false;
+            }
+
+            memcpy(buffer, cursor, value_len);
+            buffer[value_len] = '\0';
+            return true;
+        }
+
+        while (*cursor != '\0' && *cursor != ';') {
+            cursor++;
+        }
+    }
+
+    return false;
+}
+
+static bool is_authenticated_request(httpd_req_t *req)
+{
+    char token[AUTH_SESSION_TOKEN_LEN + 1] = {0};
+    if (!get_cookie_value(req, "axeos_session", token, sizeof(token))) {
+        return false;
+    }
+    return auth_session_is_valid(token);
+}
+
+esp_err_t require_auth(httpd_req_t *req)
+{
+    if (is_authenticated_request(req)) {
+        return ESP_OK;
+    }
+
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_type(req, "application/json");
+    set_cors_headers(req);
+    httpd_resp_sendstr(req, "{\"message\":\"Authentication required\"}");
+    return ESP_FAIL;
+}
+
+static esp_err_t read_json_body(httpd_req_t *req, char *buffer, size_t buffer_len, cJSON **root)
+{
+    if (buffer == NULL || root == NULL || buffer_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int total_len = req->content_len;
+    if (total_len <= 0 || total_len >= (int)buffer_len) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    int cur_len = 0;
+    while (cur_len < total_len) {
+        int received = httpd_req_recv(req, buffer + cur_len, total_len - cur_len);
+        if (received <= 0) {
+            return ESP_FAIL;
+        }
+        cur_len += received;
+    }
+
+    buffer[total_len] = '\0';
+    *root = cJSON_Parse(buffer);
+    return (*root != NULL) ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+static esp_err_t send_auth_status(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    if (set_cors_headers(req) != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "initialized", auth_is_initialized());
+    cJSON_AddBoolToObject(root, "authenticated", is_authenticated_request(req));
+
+    esp_err_t res = HTTP_send_json(req, root, &api_common_prebuffer_len);
+    cJSON_Delete(root);
+    return res;
+}
+
+static esp_err_t GET_auth_status(httpd_req_t *req)
+{
+    if (is_network_allowed(req) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    }
+
+    return send_auth_status(req);
+}
+
+static esp_err_t POST_auth_bootstrap(httpd_req_t *req)
+{
+    if (is_network_allowed(req) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    }
+
+    if (set_cors_headers(req) != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+
+    char *buf = ((rest_server_context_t *)(req->user_ctx))->scratch;
+    cJSON *root = NULL;
+    if (read_json_body(req, buf, SCRATCH_BUFSIZE, &root) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+        return ESP_OK;
+    }
+
+    const cJSON *username = cJSON_GetObjectItemCaseSensitive(root, "username");
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(root, "password");
+
+    if (!cJSON_IsString(username) || !cJSON_IsString(password)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "username and password are required");
+        return ESP_OK;
+    }
+
+    if (auth_is_initialized()) {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_send(req, "Authentication already initialized", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
+    if (!auth_is_valid_username(username->valuestring)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Username must be 3 to 32 chars and use only letters, digits, '.', '_' or '-'");
+        return ESP_OK;
+    }
+
+    if (!auth_is_valid_password(password->valuestring)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Password must be at least 8 chars with a letter, a digit and a special character");
+        return ESP_OK;
+    }
+
+    esp_err_t err = auth_bootstrap(username->valuestring, password->valuestring);
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to save credentials");
+        return ESP_OK;
+    }
+
+    char token[AUTH_SESSION_TOKEN_LEN + 1] = {0};
+    if (auth_create_session(token, sizeof(token)) == ESP_OK) {
+        char cookie_header[160];
+        snprintf(cookie_header, sizeof(cookie_header), "axeos_session=%s; Path=/; HttpOnly; SameSite=Lax", token);
+        httpd_resp_set_hdr(req, "Set-Cookie", cookie_header);
+    }
+
+    return send_auth_status(req);
+}
+
+static esp_err_t POST_auth_login(httpd_req_t *req)
+{
+    if (is_network_allowed(req) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    }
+
+    if (set_cors_headers(req) != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+
+    char *buf = ((rest_server_context_t *)(req->user_ctx))->scratch;
+    cJSON *root = NULL;
+    if (read_json_body(req, buf, SCRATCH_BUFSIZE, &root) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+        return ESP_OK;
+    }
+
+    const cJSON *username = cJSON_GetObjectItemCaseSensitive(root, "username");
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(root, "password");
+
+    if (!cJSON_IsString(username) || !cJSON_IsString(password)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "username and password are required");
+        return ESP_OK;
+    }
+
+    if (!auth_is_initialized()) {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_send(req, "Authentication not initialized", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
+    if (!auth_check_credentials(username->valuestring, password->valuestring)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Invalid credentials");
+        return ESP_OK;
+    }
+
+    cJSON_Delete(root);
+
+    char token[AUTH_SESSION_TOKEN_LEN + 1] = {0};
+    if (auth_create_session(token, sizeof(token)) == ESP_OK) {
+        char cookie_header[160];
+        snprintf(cookie_header, sizeof(cookie_header), "axeos_session=%s; Path=/; HttpOnly; SameSite=Lax", token);
+        httpd_resp_set_hdr(req, "Set-Cookie", cookie_header);
+    }
+
+    return send_auth_status(req);
+}
+
+static esp_err_t POST_auth_logout(httpd_req_t *req)
+{
+    if (is_network_allowed(req) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    }
+
+    if (set_cors_headers(req) != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+
+    auth_clear_session();
+    httpd_resp_set_hdr(req, "Set-Cookie", "axeos_session=deleted; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    return send_auth_status(req);
+}
+
 
 /* Recovery handler */
 static esp_err_t rest_recovery_handler(httpd_req_t * req)
@@ -608,6 +872,10 @@ bool check_settings_and_update(const cJSON * const root)
 
 static esp_err_t PATCH_update_settings(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -655,79 +923,12 @@ static esp_err_t PATCH_update_settings(httpd_req_t * req)
     return ESP_OK;
 }
 
-
-static esp_err_t GET_auth_status(httpd_req_t *req)
-{
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddBoolToObject(root, "initialized", auth_is_initialized());
-    cJSON_AddBoolToObject(root, "requiresSetup", !auth_is_initialized());
-
-    int prebuffer_len = api_common_prebuffer_len;
-    esp_err_t err = HTTP_send_json(req, root, &prebuffer_len);
-    cJSON_Delete(root);
-    return err;
-}
-
-static esp_err_t POST_auth_bootstrap_password(httpd_req_t *req)
-{
-    char buf[256];
-    int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
-    if (ret <= 0) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Missing request body");
-    }
-
-    buf[ret] = '\0';
-
-    cJSON *root = cJSON_Parse(buf);
-    if (root == NULL) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Invalid JSON");
-    }
-
-    cJSON *password_item = cJSON_GetObjectItem(root, "password");
-    if (!cJSON_IsString(password_item) || password_item->valuestring == NULL || strlen(password_item->valuestring) < 4) {
-        cJSON_Delete(root);
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Password must be at least 4 characters");
-    }
-
-    esp_err_t set_err = auth_set_password(password_item->valuestring);
-    cJSON_Delete(root);
-
-    if (set_err != ESP_OK) {
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "Failed to store password");
-    }
-
-    cJSON *resp = cJSON_CreateObject();
-    cJSON_AddBoolToObject(resp, "success", true);
-    cJSON_AddStringToObject(resp, "message", "Bootstrap password saved");
-
-    int prebuffer_len = api_common_prebuffer_len;
-    esp_err_t err = HTTP_send_json(req, resp, &prebuffer_len);
-    cJSON_Delete(resp);
-    return err;
-}
-
-static esp_err_t POST_auth_reset(httpd_req_t *req)
-{
-    auth_reset();
-
-    cJSON *resp = cJSON_CreateObject();
-    cJSON_AddBoolToObject(resp, "success", true);
-    cJSON_AddBoolToObject(resp, "initialized", false);
-    cJSON_AddStringToObject(resp, "message", "Bootstrap state reset");
-
-    int prebuffer_len = api_common_prebuffer_len;
-    esp_err_t err = HTTP_send_json(req, resp, &prebuffer_len);
-    cJSON_Delete(resp);
-    return err;
-}
-
-
 static esp_err_t POST_identify(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -765,6 +966,10 @@ static esp_err_t POST_identify(httpd_req_t * req)
 
 static esp_err_t POST_restart(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -804,6 +1009,10 @@ static esp_err_t POST_restart(httpd_req_t * req)
 
 static esp_err_t POST_dismiss_block_found(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -839,6 +1048,10 @@ static esp_err_t POST_dismiss_block_found(httpd_req_t * req)
 
 static esp_err_t POST_mining_pause(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -865,6 +1078,10 @@ static esp_err_t POST_mining_pause(httpd_req_t * req)
 
 static esp_err_t POST_mining_resume(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -914,6 +1131,10 @@ static const char* esp_reset_reason_to_string(esp_reset_reason_t reason) {
 /* Simple handler for getting system handler */
 static esp_err_t GET_system_info(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -1121,6 +1342,10 @@ static esp_err_t GET_system_info(httpd_req_t * req)
 
 static esp_err_t GET_system_statistics(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -1226,6 +1451,10 @@ static esp_err_t GET_system_statistics(httpd_req_t * req)
 
 esp_err_t POST_WWW_update(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -1299,6 +1528,10 @@ esp_err_t POST_WWW_update(httpd_req_t * req)
  */
 esp_err_t POST_OTA_update(httpd_req_t * req)
 {
+    if (require_auth(req) != ESP_OK) {
+        return ESP_OK;
+    }
+
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
@@ -1426,7 +1659,6 @@ esp_err_t start_rest_server(void * pvParameters)
     // Register theme API endpoints
     ESP_ERROR_CHECK(register_theme_api_endpoints(server, rest_context));
 
-
     httpd_uri_t auth_status_uri = {
         .uri = "/api/auth/status",
         .method = HTTP_GET,
@@ -1435,21 +1667,29 @@ esp_err_t start_rest_server(void * pvParameters)
     };
     httpd_register_uri_handler(server, &auth_status_uri);
 
-    httpd_uri_t auth_bootstrap_password_uri = {
-        .uri = "/api/auth/bootstrap_password",
+    httpd_uri_t auth_bootstrap_uri = {
+        .uri = "/api/auth/bootstrap",
         .method = HTTP_POST,
-        .handler = POST_auth_bootstrap_password,
+        .handler = POST_auth_bootstrap,
         .user_ctx = rest_context
     };
-    httpd_register_uri_handler(server, &auth_bootstrap_password_uri);
+    httpd_register_uri_handler(server, &auth_bootstrap_uri);
 
-    httpd_uri_t auth_reset_uri = {
-        .uri = "/api/auth/reset",
+    httpd_uri_t auth_login_uri = {
+        .uri = "/api/auth/login",
         .method = HTTP_POST,
-        .handler = POST_auth_reset,
+        .handler = POST_auth_login,
         .user_ctx = rest_context
     };
-    httpd_register_uri_handler(server, &auth_reset_uri);
+    httpd_register_uri_handler(server, &auth_login_uri);
+
+    httpd_uri_t auth_logout_uri = {
+        .uri = "/api/auth/logout",
+        .method = HTTP_POST,
+        .handler = POST_auth_logout,
+        .user_ctx = rest_context
+    };
+    httpd_register_uri_handler(server, &auth_logout_uri);
 
     /* URI handler for fetching system info */
     httpd_uri_t system_info_get_uri = {

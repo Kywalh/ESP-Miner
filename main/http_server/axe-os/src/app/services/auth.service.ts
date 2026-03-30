@@ -1,56 +1,36 @@
+import { HttpClient } from '@angular/common/http';
 import { Injectable } from '@angular/core';
+import { Observable } from 'rxjs';
 
 export interface AuthStatus {
   initialized: boolean;
-  requiresSetup: boolean;
+  authenticated: boolean;
+}
+
+export interface AuthCredentials {
+  username: string;
+  password: string;
 }
 
 @Injectable({
   providedIn: 'root'
 })
 export class AuthService {
+  constructor(private http: HttpClient) {}
 
-  async getStatus(): Promise<AuthStatus> {
-    try {
-      const response = await fetch('/api/auth/status', {
-        cache: 'no-store'
-      });
-
-      if (!response.ok) {
-        return { initialized: true, requiresSetup: false };
-      }
-
-      const json = await response.json();
-      return {
-        initialized: !!json.initialized,
-        requiresSetup: !!json.requiresSetup
-      };
-    } catch {
-      return { initialized: true, requiresSetup: false };
-    }
+  getStatus(): Observable<AuthStatus> {
+    return this.http.get<AuthStatus>('/api/auth/status');
   }
 
-  async setBootstrapPassword(password: string): Promise<void> {
-    const response = await fetch('/api/auth/bootstrap_password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password })
-    });
-
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text || 'Unable to save password');
-    }
+  bootstrap(credentials: AuthCredentials): Observable<AuthStatus> {
+    return this.http.post<AuthStatus>('/api/auth/bootstrap', credentials);
   }
 
-  async resetBootstrap(): Promise<void> {
-    const response = await fetch('/api/auth/reset', {
-      method: 'POST'
-    });
+  login(credentials: AuthCredentials): Observable<AuthStatus> {
+    return this.http.post<AuthStatus>('/api/auth/login', credentials);
+  }
 
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text || 'Unable to reset bootstrap state');
-    }
+  logout(): Observable<AuthStatus> {
+    return this.http.post<AuthStatus>('/api/auth/logout', {});
   }
 }

@@ -11,6 +11,8 @@ import { ToastrModule } from 'ngx-toastr';
 import { AppRoutingModule } from './app-routing.module';
 import { AppComponent } from './app.component';
 import { ApiModule, Configuration } from './generated';
+import { AuthLoginComponent } from './components/auth-login/auth-login.component';
+import { AuthSetupComponent } from './components/auth-setup/auth-setup.component';
 import { EditComponent } from './components/edit/edit.component';
 import { PoolComponent } from './components/pool/pool.component';
 import { NetworkEditComponent } from './components/network-edit/network.edit.component';
@@ -41,7 +43,6 @@ import { TooltipModule } from 'primeng/tooltip';
 import { DialogModule } from 'primeng/dialog';
 import { DialogService as PrimeDialogService } from 'primeng/dynamicdialog';
 import { DialogService, DialogListComponent } from './services/dialog.service';
-import { BootstrapPasswordComponent } from './components/bootstrap-password/bootstrap-password.component';
 
 const components = [
   AppComponent,
@@ -59,7 +60,8 @@ const components = [
   SystemComponent,
   UpdateComponent,
   PoolComponent,
-  BootstrapPasswordComponent
+  AuthLoginComponent,
+  AuthSetupComponent
 ];
 
 @NgModule({

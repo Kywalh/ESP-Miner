@@ -11,22 +11,28 @@ import { SwarmComponent } from './components/swarm/swarm.component';
 import { DesignComponent } from './components/design/design.component';
 import { PoolComponent } from './components/pool/pool.component';
 import { AppLayoutComponent } from './layout/app.layout.component';
+import { AuthLoginComponent } from './components/auth-login/auth-login.component';
+import { AuthSetupComponent } from './components/auth-setup/auth-setup.component';
 import { ApModeGuard } from './guards/ap-mode.guard';
-import { BootstrapGuard } from './guards/bootstrap.guard';
-import { BootstrapPasswordComponent } from './components/bootstrap-password/bootstrap-password.component';
+import { AuthGuard } from './guards/auth.guard';
 
 const TITLE_PREFIX = 'AxeOS';
 
 const routes: Routes = [
   {
-      path: 'bootstrap',
-      component: BootstrapPasswordComponent,
-      title: `${TITLE_PREFIX} Initial Setup`,
+    path: 'auth/login',
+    component: AuthLoginComponent,
+    title: `${TITLE_PREFIX} Login`,
+  },
+  {
+    path: 'auth/setup',
+    component: AuthSetupComponent,
+    title: `${TITLE_PREFIX} Create account`,
   },
   {
       path: 'ap',
       component: AppLayoutComponent,
-      canActivate: [BootstrapGuard],
+      canActivate: [AuthGuard],
       children: [
         {
           path: '',
@@ -38,7 +44,7 @@ const routes: Routes = [
   {
     path: '',
     component: AppLayoutComponent,
-    canActivate: [ApModeGuard, BootstrapGuard],
+    canActivate: [AuthGuard, ApModeGuard],
     children: [
       {
         path: '',
@@ -89,7 +95,6 @@ const routes: Routes = [
   },
 
 ];
-
 
 @NgModule({
   imports: [RouterModule.forRoot(routes)],
