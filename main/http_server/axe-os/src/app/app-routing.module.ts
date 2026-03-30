@@ -12,13 +12,21 @@ import { DesignComponent } from './components/design/design.component';
 import { PoolComponent } from './components/pool/pool.component';
 import { AppLayoutComponent } from './layout/app.layout.component';
 import { ApModeGuard } from './guards/ap-mode.guard';
+import { BootstrapGuard } from './guards/bootstrap.guard';
+import { BootstrapPasswordComponent } from './components/bootstrap-password/bootstrap-password.component';
 
 const TITLE_PREFIX = 'AxeOS';
 
 const routes: Routes = [
   {
+      path: 'bootstrap',
+      component: BootstrapPasswordComponent,
+      title: `${TITLE_PREFIX} Initial Setup`,
+  },
+  {
       path: 'ap',
       component: AppLayoutComponent,
+      canActivate: [BootstrapGuard],
       children: [
         {
           path: '',
@@ -30,7 +38,7 @@ const routes: Routes = [
   {
     path: '',
     component: AppLayoutComponent,
-    canActivate: [ApModeGuard],
+    canActivate: [ApModeGuard, BootstrapGuard],
     children: [
       {
         path: '',
@@ -81,6 +89,7 @@ const routes: Routes = [
   },
 
 ];
+
 
 @NgModule({
   imports: [RouterModule.forRoot(routes)],

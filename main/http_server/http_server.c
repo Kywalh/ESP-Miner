@@ -42,6 +42,7 @@
 #include "statistics_task.h"
 #include "theme_api.h"  // Add theme API include
 #include "axe-os/api/system/asic_settings.h"
+#include "auth.h"
 #include "display.h"
 #include "http_server.h"
 #include "system.h"
@@ -653,6 +654,77 @@ static esp_err_t PATCH_update_settings(httpd_req_t * req)
     httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
 }
+
+
+static esp_err_t GET_auth_status(httpd_req_t *req)
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "initialized", auth_is_initialized());
+    cJSON_AddBoolToObject(root, "requiresSetup", !auth_is_initialized());
+
+    int prebuffer_len = api_common_prebuffer_len;
+    esp_err_t err = HTTP_send_json(req, root, &prebuffer_len);
+    cJSON_Delete(root);
+    return err;
+}
+
+static esp_err_t POST_auth_bootstrap_password(httpd_req_t *req)
+{
+    char buf[256];
+    int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (ret <= 0) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Missing request body");
+    }
+
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Invalid JSON");
+    }
+
+    cJSON *password_item = cJSON_GetObjectItem(root, "password");
+    if (!cJSON_IsString(password_item) || password_item->valuestring == NULL || strlen(password_item->valuestring) < 4) {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Password must be at least 4 characters");
+    }
+
+    esp_err_t set_err = auth_set_password(password_item->valuestring);
+    cJSON_Delete(root);
+
+    if (set_err != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "Failed to store password");
+    }
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "success", true);
+    cJSON_AddStringToObject(resp, "message", "Bootstrap password saved");
+
+    int prebuffer_len = api_common_prebuffer_len;
+    esp_err_t err = HTTP_send_json(req, resp, &prebuffer_len);
+    cJSON_Delete(resp);
+    return err;
+}
+
+static esp_err_t POST_auth_reset(httpd_req_t *req)
+{
+    auth_reset();
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "success", true);
+    cJSON_AddBoolToObject(resp, "initialized", false);
+    cJSON_AddStringToObject(resp, "message", "Bootstrap state reset");
+
+    int prebuffer_len = api_common_prebuffer_len;
+    esp_err_t err = HTTP_send_json(req, resp, &prebuffer_len);
+    cJSON_Delete(resp);
+    return err;
+}
+
 
 static esp_err_t POST_identify(httpd_req_t * req)
 {
@@ -1328,7 +1400,7 @@ esp_err_t start_rest_server(void * pvParameters)
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.stack_size = 8192;
     config.max_open_sockets = 20;
-    config.max_uri_handlers = 24;
+    config.max_uri_handlers = 32;
     config.close_fn = websocket_close_fn;
     config.lru_purge_enable = true;
 
@@ -1353,6 +1425,31 @@ esp_err_t start_rest_server(void * pvParameters)
     
     // Register theme API endpoints
     ESP_ERROR_CHECK(register_theme_api_endpoints(server, rest_context));
+
+
+    httpd_uri_t auth_status_uri = {
+        .uri = "/api/auth/status",
+        .method = HTTP_GET,
+        .handler = GET_auth_status,
+        .user_ctx = rest_context
+    };
+    httpd_register_uri_handler(server, &auth_status_uri);
+
+    httpd_uri_t auth_bootstrap_password_uri = {
+        .uri = "/api/auth/bootstrap_password",
+        .method = HTTP_POST,
+        .handler = POST_auth_bootstrap_password,
+        .user_ctx = rest_context
+    };
+    httpd_register_uri_handler(server, &auth_bootstrap_password_uri);
+
+    httpd_uri_t auth_reset_uri = {
+        .uri = "/api/auth/reset",
+        .method = HTTP_POST,
+        .handler = POST_auth_reset,
+        .user_ctx = rest_context
+    };
+    httpd_register_uri_handler(server, &auth_reset_uri);
 
     /* URI handler for fetching system info */
     httpd_uri_t system_info_get_uri = {
