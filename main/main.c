@@ -28,6 +28,9 @@ static GlobalState GLOBAL_STATE;
 
 static const char * TAG = "bitaxe";
 
+// Mettre à 1 pour démarrer sur ESP32 sans ASIC / sans mineur
+#define ESP32_ONLY 1
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Welcome to the bitaxe - FOSS || GTFO!");
@@ -43,9 +46,13 @@ void app_main(void)
     ESP_ERROR_CHECK(i2c_bitaxe_init());
     ESP_LOGI(TAG, "I2C initialized successfully");
 
+#if !ESP32_ONLY
     // Initialize RST pin to low early to minimize ASIC power consumption
     ESP_ERROR_CHECK(asic_hold_reset_low());
     ESP_LOGI(TAG, "RST pin initialized to low");
+#else
+    ESP_LOGW(TAG, "ESP32_ONLY enabled: skipping ASIC reset pin init");
+#endif
 
     // wait for I2C to init
     vTaskDelay(100 / portTICK_PERIOD_MS);
@@ -88,14 +95,22 @@ void app_main(void)
 
     SYSTEM_init_peripherals(&GLOBAL_STATE);
 
+#if !ESP32_ONLY
     if (xTaskCreate(POWER_MANAGEMENT_task, "power management", 8192, (void *) &GLOBAL_STATE, 10, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Error creating power management task");
     }
+#else
+    ESP_LOGW(TAG, "ESP32_ONLY enabled: skipping POWER_MANAGEMENT_task");
+#endif
 
     if (!GLOBAL_STATE.SELF_TEST_MODULE.is_active) {
+#if !ESP32_ONLY
         if (xTaskCreate(FAN_CONTROLLER_task, "fan_controller", 8192, (void *) &GLOBAL_STATE, 5, NULL) != pdPASS) {
             ESP_LOGE(TAG, "Error creating fan controller task");
         }
+#else
+        ESP_LOGW(TAG, "ESP32_ONLY enabled: skipping FAN_CONTROLLER_task");
+#endif
         // start the API for AxeOS
         start_rest_server((void *) &GLOBAL_STATE);
     }
@@ -114,6 +129,13 @@ void app_main(void)
         vTaskDelay(100 / portTICK_PERIOD_MS);
     }
 
+#if ESP32_ONLY
+    ESP_LOGW(TAG, "ESP32_ONLY enabled: bypassing ASIC/mining initialization");
+
+    while (true) {
+        vTaskDelay(1000 / portTICK_PERIOD_MS);
+    }
+#else
     queue_init(&GLOBAL_STATE.stratum_queue);
 
     if (asic_initialize(&GLOBAL_STATE, ASIC_INIT_COLD_BOOT, 0) == 0) {
@@ -144,4 +166,5 @@ void app_main(void)
     if (xTaskCreateWithCaps(statistics_task, "statistics", 8192, (void *) &GLOBAL_STATE, 3, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "Error creating statistics task");
     }
+#endif
 }
