@@ -22,10 +22,10 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
 @Component({
   selector: 'app-auth-setup',
   template: `
-    <div class="flex align-items-center justify-content-center min-h-screen px-3 surface-ground">
+    <div class="flex align-items-center justify-content-center min-h-screen px-3">
       <div class="card w-full" style="max-width: 32rem;">
-        <h1 class="mt-0 mb-2">Create administrator account</h1>
-        <p class="text-color-secondary mt-0 mb-4">
+        <h2 class="mt-0 mb-2">Create administrator account</h2>
+        <p class="text-500 mt-0 mb-4">
           First connection detected. Create the login required for all future Bitaxe access.
         </p>
 
@@ -40,7 +40,7 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
               formControlName="username"
               autocomplete="username"
             />
-            <small class="text-color-secondary">3 to 32 characters. Letters, digits, dot, underscore or hyphen.</small>
+            <small class="text-500">3 to 32 characters. Letters, digits, dot, underscore or hyphen.</small>
           </div>
 
           <div class="flex flex-column gap-2">
@@ -65,18 +65,18 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
               formControlName="confirmPassword"
               autocomplete="new-password"
             />
-            <small class="text-color-secondary">At least 8 characters with 1 letter, 1 digit and 1 special character.</small>
+            <small class="text-500">At least 8 characters with 1 letter, 1 digit and 1 special character.</small>
           </div>
 
-          <small class="p-error" *ngIf="form.controls.password.errors?.['weakPassword'] && form.controls.password.touched">
+          <small class="text-red-400" *ngIf="form.controls.password.errors?.['weakPassword'] && form.controls.password.touched">
             Password does not meet the required complexity.
           </small>
 
-          <small class="p-error" *ngIf="form.errors?.['passwordMismatch'] && form.controls.confirmPassword.touched">
+          <small class="text-red-400" *ngIf="form.errors?.['passwordMismatch'] && form.controls.confirmPassword.touched">
             Password and confirmation do not match.
           </small>
 
-          <small class="p-error" *ngIf="errorMessage">{{ errorMessage }}</small>
+          <small class="text-red-400" *ngIf="errorMessage">{{ errorMessage }}</small>
 
           <button
             pButton
