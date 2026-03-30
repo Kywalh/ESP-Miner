@@ -13,23 +13,26 @@ function passwordStrengthValidator(control: AbstractControl): ValidationErrors |
 function passwordMatchValidator(control: AbstractControl): ValidationErrors | null {
   const password = control.get('password')?.value;
   const confirmPassword = control.get('confirmPassword')?.value;
+
   if (!password || !confirmPassword) {
     return null;
   }
+
   return password === confirmPassword ? null : { passwordMismatch: true };
 }
 
 @Component({
   selector: 'app-auth-setup',
   template: `
-    <div class="flex align-items-center justify-content-center min-h-screen px-3">
+    <div class="flex align-items-center justify-content-center min-h-screen px-3 surface-ground">
       <div class="card w-full" style="max-width: 32rem;">
-        <h2 class="mt-0 mb-2">Create administrator account</h2>
-        <p class="text-500 mt-0 mb-4">
+        <h1 class="mt-0 mb-2">Create administrator account</h1>
+        <p class="text-color-secondary mt-0 mb-4">
           First connection detected. Create the login required for all future Bitaxe access.
         </p>
 
         <form [formGroup]="form" (ngSubmit)="submit()" novalidate class="flex flex-column gap-3">
+
           <div class="flex flex-column gap-2">
             <label for="username" class="font-medium">Login</label>
             <input
@@ -40,7 +43,9 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
               formControlName="username"
               autocomplete="username"
             />
-            <small class="text-500">3 to 32 characters. Letters, digits, dot, underscore or hyphen.</small>
+            <small class="text-color-secondary">
+              3 to 32 characters. Letters, digits, dot, underscore or hyphen.
+            </small>
           </div>
 
           <div class="flex flex-column gap-2">
@@ -65,18 +70,22 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
               formControlName="confirmPassword"
               autocomplete="new-password"
             />
-            <small class="text-500">At least 8 characters with 1 letter, 1 digit and 1 special character.</small>
+            <small class="text-color-secondary">
+              At least 8 characters with 1 letter, 1 digit and 1 special character.
+            </small>
           </div>
 
-          <small class="text-red-400" *ngIf="form.controls.password.errors?.['weakPassword'] && form.controls.password.touched">
+          <small class="p-error"
+                 *ngIf="form.controls.password.errors?.['weakPassword'] && form.controls.password.touched">
             Password does not meet the required complexity.
           </small>
 
-          <small class="text-red-400" *ngIf="form.errors?.['passwordMismatch'] && form.controls.confirmPassword.touched">
+          <small class="p-error"
+                 *ngIf="form.errors?.['passwordMismatch'] && form.controls.confirmPassword.touched">
             Password and confirmation do not match.
           </small>
 
-          <small class="text-red-400" *ngIf="errorMessage">{{ errorMessage }}</small>
+          <small class="p-error" *ngIf="errorMessage">{{ errorMessage }}</small>
 
           <button
             pButton
@@ -85,17 +94,27 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
             [disabled]="loading || form.invalid"
             [label]="loading ? 'Saving…' : 'Create'">
           </button>
+
         </form>
       </div>
     </div>
   `
 })
 export class AuthSetupComponent implements OnInit {
+
   loading = false;
   errorMessage = '';
 
   form = this.fb.group({
-    username: ['', [Validators.required, Validators.minLength(3), Validators.maxLength(32), Validators.pattern(/^[A-Za-z0-9._-]+$/)]],
+    username: [
+      '',
+      [
+        Validators.required,
+        Validators.minLength(3),
+        Validators.maxLength(32),
+        Validators.pattern(/^[A-Za-z0-9._-]+$/)
+      ]
+    ],
     password: ['', [Validators.required, passwordStrengthValidator]],
     confirmPassword: ['', [Validators.required]]
   }, { validators: passwordMatchValidator });

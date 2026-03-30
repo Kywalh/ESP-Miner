@@ -7,12 +7,15 @@ import { AuthService } from '../../services/auth.service';
 @Component({
   selector: 'app-auth-login',
   template: `
-    <div class="flex align-items-center justify-content-center min-h-screen px-3">
+    <div class="flex align-items-center justify-content-center min-h-screen px-3 surface-ground">
       <div class="card w-full" style="max-width: 28rem;">
-        <h2 class="mt-0 mb-2">Bitaxe Login</h2>
-        <p class="text-500 mt-0 mb-4">Enter your credentials to access AxeOS.</p>
+        <h1 class="mt-0 mb-2">Bitaxe Login</h1>
+        <p class="text-color-secondary mt-0 mb-4">
+          Enter your credentials to access AxeOS.
+        </p>
 
         <form [formGroup]="form" (ngSubmit)="submit()" novalidate class="flex flex-column gap-3">
+
           <div class="flex flex-column gap-2">
             <label for="username" class="font-medium">Login</label>
             <input
@@ -37,7 +40,7 @@ import { AuthService } from '../../services/auth.service';
             />
           </div>
 
-          <small class="text-red-400" *ngIf="errorMessage">{{ errorMessage }}</small>
+          <small class="p-error" *ngIf="errorMessage">{{ errorMessage }}</small>
 
           <button
             pButton
@@ -46,12 +49,14 @@ import { AuthService } from '../../services/auth.service';
             [disabled]="loading || form.invalid"
             [label]="loading ? 'Signing in…' : 'Login'">
           </button>
+
         </form>
       </div>
     </div>
   `
 })
 export class AuthLoginComponent implements OnInit {
+
   loading = false;
   errorMessage = '';
 
@@ -73,6 +78,7 @@ export class AuthLoginComponent implements OnInit {
           void this.router.navigate(['/auth/setup']);
           return;
         }
+
         if (status.authenticated) {
           void this.router.navigate(['/']);
         }
